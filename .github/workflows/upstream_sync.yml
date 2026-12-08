@@ -1,0 +1,72 @@
+name: Upstream Sync & Surface Decorator Patch
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync_and_patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout choicenew/material_ui
+        uses: actions/checkout@v4
+        with:
+          path: fork
+
+      - name: Sparse Checkout flutter/packages (packages/material_ui)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/flutter/packages.git upstream
+          git -C upstream sparse-checkout set packages/material_ui
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Sync Upstream & Re-apply Surface Decorator Patch
+        working-directory: fork
+        run: |
+          # Preserve our custom files
+          mkdir -p /tmp/preserve
+          cp -r .github scripts /tmp/preserve/
+          cp lib/src/surface_decorator.dart /tmp/preserve/surface_decorator.dart
+          cp test/surface_decorator_test.dart /tmp/preserve/surface_decorator_test.dart
+          cp README.md /tmp/preserve/README.md
+
+          # Replace with clean upstream material_ui
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -a ../upstream/packages/material_ui/. .
+
+          # Restore custom files
+          rm -rf .github scripts
+          cp -r /tmp/preserve/.github /tmp/preserve/scripts .
+          cp /tmp/preserve/surface_decorator.dart lib/src/surface_decorator.dart
+          cp /tmp/preserve/surface_decorator_test.dart test/surface_decorator_test.dart
+          cp /tmp/preserve/README.md README.md
+
+          # Apply minimal 1-line surface decorator hooks
+          dart run scripts/apply_patch.dart
+
+      - name: Verify Analyze & Tests
+        working-directory: fork
+        run: |
+          flutter pub get
+          flutter analyze lib/src/surface_decorator.dart lib/src/card.dart lib/src/dialog.dart lib/src/bottom_sheet.dart test/surface_decorator_test.dart
+          flutter test test/surface_decorator_test.dart
+
+      - name: Commit & Push if Changed
+        working-directory: fork
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync upstream material_ui and re-apply MaterialSurfaceDecorator patch"
+            git push origin main
+          else
+            echo "Already up to date with upstream."
+          fi
